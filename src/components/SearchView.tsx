@@ -26,7 +26,8 @@ import {
   isSupportedAudioFile,
   saveLocalAudioFile,
 } from '../services/localMedia';
-import { Folder, SoundCategory, SoundPad, Track } from '../types/audio';
+import { AddPadInput } from '../hooks/useSoundboard';
+import { Folder, SoundPad, Track } from '../types/audio';
 import { FolderIcon } from './FolderIcon';
 import { SoundFinderPanel } from './SoundFinderPanel';
 import { YouTubeAuthBanner } from './YouTubeAuthBanner';
@@ -47,14 +48,16 @@ interface SearchViewProps {
   onOpenFolderPicker: (track: Track) => void;
   onEditTrack?: (track: Track) => void;
   soundPads: SoundPad[];
-  onAddSoundPad: (input: {
-    name: string;
-    url: string;
-    category: SoundCategory;
-    loop: boolean;
-    sourceLabel: string;
-  }) => { id: string } | void;
-  onUpgradePadUrl?: (padId: string, nextUrl: string, sourceLabel?: string) => void;
+  localSizeMap?: Record<string, number>;
+  onNotifyLocalSaved?: (mediaUrl: string, size: number) => void;
+  onAddSoundPad: (input: AddPadInput) => { id: string } | void;
+  onUpgradePadUrl?: (
+    padId: string,
+    nextUrl: string,
+    sourceLabel?: string,
+    localSizeBytes?: number
+  ) => void;
+  onEditSoundPad?: (pad: SoundPad) => void;
   onRemoveSoundPad: (padId: string) => void;
   onGoToSoundboard: () => void;
   ytAuthStatus?: YouTubeAuthStatus;
@@ -81,8 +84,11 @@ export const SearchView: React.FC<SearchViewProps> = ({
   onOpenFolderPicker,
   onEditTrack,
   soundPads,
+  localSizeMap,
+  onNotifyLocalSaved,
   onAddSoundPad,
   onUpgradePadUrl,
+  onEditSoundPad,
   onRemoveSoundPad,
   onGoToSoundboard,
   ytAuthStatus,
@@ -534,8 +540,11 @@ export const SearchView: React.FC<SearchViewProps> = ({
       {section === 'sounds' ? (
         <SoundFinderPanel
           pads={soundPads}
+          localSizeMap={localSizeMap}
+          onNotifyLocalSaved={onNotifyLocalSaved}
           onAddPad={onAddSoundPad}
           onUpgradePadUrl={onUpgradePadUrl}
+          onEditPad={onEditSoundPad}
           onRemovePad={onRemoveSoundPad}
           onGoToSoundboard={onGoToSoundboard}
           ytAuthStatus={ytAuthStatus}

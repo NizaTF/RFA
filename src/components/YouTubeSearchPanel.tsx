@@ -16,14 +16,17 @@ import {
 import {
   DownloadOfflineFailureReason,
   downloadYouTubeOfflineDetailed,
+  fetchYouTubeMeta,
   formatDuration,
+  parseYouTubeId,
   resolveYouTubeAudioStream,
   searchYouTubeVideos,
   YouTubeAuthStatus,
 } from '../services/freeMusicApi';
 import { cacheTrackIntro } from '../services/introCache';
 import { formatBytes } from '../services/localMedia';
-import { SoundCategory, Track, YouTubeSearchResult } from '../types/audio';
+import { AddPadInput } from '../hooks/useSoundboard';
+import { FolderIconName, SoundCategory, Track, YouTubeSearchResult } from '../types/audio';
 import { YouTubeAuthBanner } from './YouTubeAuthBanner';
 
 const MUSIC_PRESETS = [
@@ -55,15 +58,13 @@ interface YouTubeSearchPanelProps {
   // SFX mode props
   selectedCategory?: SoundCategory;
   addWithLoop?: boolean;
+  addWithMultiShot?: boolean;
+  addWithEmoji?: string;
+  addWithIcon?: FolderIconName;
   existingPadUrls?: Set<string>;
-  onAddSoundPad?: (input: {
-    name: string;
-    url: string;
-    category: SoundCategory;
-    loop: boolean;
-    sourceLabel: string;
-  }) => { id: string } | void;
-  onUpgradePadUrl?: (padId: string, nextUrl: string, sourceLabel?: string) => void;
+  onAddSoundPad?: (input: AddPadInput) => { id: string } | void;
+  onUpgradePadUrl?: (padId: string, nextUrl: string, sourceLabel?: string, localSizeBytes?: number) => void;
+  onNotifyLocalSaved?: (mediaUrl: string, size: number) => void;
   onFeedback?: (msg: string) => void;
   // YouTube device auth for offline downloads
   ytAuthStatus?: YouTubeAuthStatus;
@@ -81,9 +82,13 @@ export const YouTubeSearchPanel: React.FC<YouTubeSearchPanelProps> = ({
   onPlayTrack,
   selectedCategory = 'escena',
   addWithLoop = false,
+  addWithMultiShot = false,
+  addWithEmoji,
+  addWithIcon,
   existingPadUrls,
   onAddSoundPad,
   onUpgradePadUrl,
+  onNotifyLocalSaved,
   onFeedback,
   ytAuthStatus,
   ytAuthBusy = false,
@@ -164,6 +169,21 @@ export const YouTubeSearchPanel: React.FC<YouTubeSearchPanelProps> = ({
     setError(null);
     setHasSearched(true);
     try {
+      const directYtId = parseYouTubeId(clean);
+      if (directYtId) {
+        const meta = await fetchYouTubeMeta(directYtId);
+        setResults([
+          {
+            id: directYtId,
+            title: meta.title,
+            author: meta.author || 'YouTube',
+            thumbnail: meta.thumbnail,
+            url: `https://www.youtube.com/watch?v=${directYtId}`,
+          },
+        ]);
+        return;
+      }
+
       const items = await searchYouTubeVideos(clean, kind);
       setResults(items);
       if (items.length === 0) {
@@ -272,6 +292,7 @@ export const YouTubeSearchPanel: React.FC<YouTubeSearchPanelProps> = ({
           localSizeBytes: result.saved.size,
         };
         onSaveTrackToFolders?.(offlineTrack, targetFolderIds);
+        onNotifyLocalSaved?.(result.saved.mediaUrl, result.saved.size);
         setAddedIds((prev) => ({ ...prev, [item.id]: true }));
         setStreamOnlyIds((prev) => {
           const next = { ...prev };
@@ -375,8 +396,15 @@ export const YouTubeSearchPanel: React.FC<YouTubeSearchPanelProps> = ({
           url: result.saved.mediaUrl,
           category: selectedCategory,
           loop: addWithLoop,
+          multiShot: addWithLoop ? false : addWithMultiShot,
+          emoji: addWithEmoji,
+          icon: addWithEmoji ? undefined : addWithIcon,
+          duration: result.saved.duration || item.duration,
+          youtubeId: item.id,
+          localSizeBytes: result.saved.size,
           sourceLabel: `Offline · ${formatBytes(result.saved.size)}`,
         });
+        onNotifyLocalSaved?.(result.saved.mediaUrl, result.saved.size);
         setAddedIds((prev) => ({ ...prev, [item.id]: true }));
         setStreamOnlyIds((prev) => {
           const next = { ...prev };
@@ -432,6 +460,11 @@ export const YouTubeSearchPanel: React.FC<YouTubeSearchPanelProps> = ({
       url: item.url,
       category: selectedCategory,
       loop: addWithLoop,
+      multiShot: addWithLoop ? false : addWithMultiShot,
+      emoji: addWithEmoji,
+      icon: addWithEmoji ? undefined : addWithIcon,
+      duration: item.duration,
+      youtubeId: item.id,
       sourceLabel: 'YouTube (online)',
     });
     setAddedIds((prev) => ({ ...prev, [item.id]: true }));

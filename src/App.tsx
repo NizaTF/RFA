@@ -19,6 +19,7 @@ import { PWAInstallButton } from './components/PWAInstallButton';
 import { SearchView } from './components/SearchView';
 import { SettingsView } from './components/SettingsView';
 import { SoundboardView } from './components/SoundboardView';
+import { SoundPadEditorModal } from './components/SoundPadEditorModal';
 import { TrackEditorModal } from './components/TrackEditorModal';
 import { YouTubeAuthBanner } from './components/YouTubeAuthBanner';
 import { useAppearance } from './hooks/useAppearance';
@@ -27,7 +28,11 @@ import { useLibraryStore } from './hooks/useLibraryStore';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { useSoundboard } from './hooks/useSoundboard';
 import rfaLogoUrl from './assets/images/rfa_custom_logo_1796395849911.jpg';
-import { downloadYouTubeOfflineDetailed, formatDuration } from './services/freeMusicApi';
+import {
+  downloadYouTubeOfflineDetailed,
+  formatDuration,
+  parseYouTubeId,
+} from './services/freeMusicApi';
 import { triggerHaptic } from './services/haptics';
 import {
   formatBytes,
@@ -46,7 +51,7 @@ import {
   notifyServiceWorkerPlaybackState,
   warmSoundboardInServiceWorker,
 } from './services/swController';
-import { LoopMode, Track } from './types/audio';
+import { LoopMode, SoundPad, Track } from './types/audio';
 
 type MainTab = 'library' | 'search' | 'soundboard' | 'settings';
 const ACTIVE_TAB_KEY = 'rfa_dnd_active_tab_v1';
@@ -72,15 +77,20 @@ export default function App() {
   const [showYoutubeFrame, setShowYoutubeFrame] = useState(false);
   const [pickerTrack, setPickerTrack] = useState<Track | null>(null);
   const [editingTrack, setEditingTrack] = useState<Track | null>(null);
+  const [editingPad, setEditingPad] = useState<SoundPad | null>(null);
   const [downloadingTrackIds, setDownloadingTrackIds] = useState<
+    Record<string, { pct: number | null; bytes: number; totalBytes?: number }>
+  >({});
+  const [downloadingPadIds, setDownloadingPadIds] = useState<
     Record<string, { pct: number | null; bytes: number; totalBytes?: number }>
   >({});
   const [localSizeMap, setLocalSizeMap] = useState<Record<string, number>>({});
   const [offlineToast, setOfflineToast] = useState<string | null>(null);
-  const [offlineAuthPrompt, setOfflineAuthPrompt] = useState<{
-    track: Track;
-    message: string;
-  } | null>(null);
+  const [offlineAuthPrompt, setOfflineAuthPrompt] = useState<
+    | { kind: 'track'; track: Track; message: string }
+    | { kind: 'pad'; pad: SoundPad; message: string }
+    | null
+  >(null);
 
   const isOnline = useOnlineStatus();
   const appearance = useAppearance();
@@ -133,6 +143,7 @@ export default function App() {
     playerSheetOpen,
     hasPicker: Boolean(pickerTrack),
     hasEditor: Boolean(editingTrack),
+    hasPadEditor: Boolean(editingPad),
     showYoutubeFrame,
   });
   navStateRef.current = {
@@ -140,6 +151,7 @@ export default function App() {
     playerSheetOpen,
     hasPicker: Boolean(pickerTrack),
     hasEditor: Boolean(editingTrack),
+    hasPadEditor: Boolean(editingPad),
     showYoutubeFrame,
   };
 
@@ -159,15 +171,20 @@ export default function App() {
       playerSheetOpen ||
       Boolean(pickerTrack) ||
       Boolean(editingTrack) ||
+      Boolean(editingPad) ||
       showYoutubeFrame
     ) {
       pushGuardHistoryIfNeeded();
     }
-  }, [activeTab, playerSheetOpen, pickerTrack, editingTrack, showYoutubeFrame]);
+  }, [activeTab, playerSheetOpen, pickerTrack, editingTrack, editingPad, showYoutubeFrame]);
 
   useEffect(() => {
     const onPopState = () => {
       const s = navStateRef.current;
+      if (s.hasPadEditor) {
+        setEditingPad(null);
+        return;
+      }
       if (s.hasEditor) {
         setEditingTrack(null);
         return;
@@ -207,6 +224,7 @@ export default function App() {
 
   const currentFolderTracks = library.getFolderTracks(library.selectedFolderId);
   const allTracksSignature = library.allTracks.map((t) => `${t.id}:${t.url}`).join('|');
+  const allPadsSignature = soundboard.pads.map((p) => `${p.id}:${p.url}`).join('|');
 
   useEffect(() => {
     let active = true;
@@ -218,7 +236,7 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, [allTracksSignature]);
+  }, [allTracksSignature, allPadsSignature]);
 
   useEffect(() => {
     if (library.allTracks.length > 0) {
@@ -325,7 +343,7 @@ export default function App() {
         if (editingTrack?.id === track.id) {
           setEditingTrack(merged);
         }
-        if (offlineAuthPrompt?.track.id === track.id) {
+        if (offlineAuthPrompt?.kind === 'track' && offlineAuthPrompt.track.id === track.id) {
           setOfflineAuthPrompt(null);
         }
         triggerHaptic('success', appearance.settings.haptics);
@@ -333,6 +351,7 @@ export default function App() {
         window.setTimeout(() => setOfflineToast(null), 4000);
       } else if (result.reason === 'LOGIN_REQUIRED') {
         setOfflineAuthPrompt({
+          kind: 'track',
           track,
           message:
             result.message ||
@@ -348,6 +367,85 @@ export default function App() {
       setDownloadingTrackIds((prev) => {
         const next = { ...prev };
         delete next[track.id];
+        return next;
+      });
+    }
+  };
+
+  const handleNotifyLocalSaved = (mediaUrl: string, size: number) => {
+    setLocalSizeMap((prev) => ({ ...prev, [mediaUrl]: size }));
+  };
+
+  const handleDownloadPadOffline = async (pad: SoundPad) => {
+    const ytId = pad.youtubeId || parseYouTubeId(pad.url);
+    if (!ytId || downloadingPadIds[pad.id]) return;
+    triggerHaptic('light', appearance.settings.haptics);
+    setDownloadingPadIds((prev) => ({ ...prev, [pad.id]: { pct: 0, bytes: 0 } }));
+    try {
+      const result = await downloadYouTubeOfflineDetailed(ytId, pad.name, 'sfx', {
+        quality: 'tiny',
+        durationHintSec: pad.duration,
+        onProgress: (pct, bytes, totalBytes) => {
+          setDownloadingPadIds((prev) => ({
+            ...prev,
+            [pad.id]: { pct, bytes, totalBytes },
+          }));
+        },
+      });
+      if (result.saved) {
+        setLocalSizeMap((prev) => ({
+          ...prev,
+          [result.saved!.mediaUrl]: result.saved!.size,
+        }));
+        soundboard.updatePadUrl(
+          pad.id,
+          result.saved.mediaUrl,
+          `Offline · ${formatBytes(result.saved.size)}`,
+          result.saved.size
+        );
+        soundboard.updatePad(pad.id, {
+          duration: result.saved.duration || pad.duration,
+          youtubeId: ytId,
+          localSizeBytes: result.saved.size,
+        });
+        if (editingPad?.id === pad.id) {
+          setEditingPad((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  url: result.saved!.mediaUrl,
+                  duration: result.saved!.duration || prev.duration,
+                  localSizeBytes: result.saved!.size,
+                }
+              : null
+          );
+        }
+        if (offlineAuthPrompt?.kind === 'pad' && offlineAuthPrompt.pad.id === pad.id) {
+          setOfflineAuthPrompt(null);
+        }
+        triggerHaptic('success', appearance.settings.haptics);
+        setOfflineToast(
+          `"${pad.name}" listo offline en el Soundboard (${formatBytes(result.saved.size)})`
+        );
+        window.setTimeout(() => setOfflineToast(null), 4000);
+      } else if (result.reason === 'LOGIN_REQUIRED') {
+        setOfflineAuthPrompt({
+          kind: 'pad',
+          pad,
+          message:
+            result.message ||
+            'YouTube pide vincular tu cuenta (un solo paso) para descargar efectos offline.',
+        });
+      } else {
+        setOfflineToast(
+          result.message || `No se pudo descargar "${pad.name}" para uso offline.`
+        );
+        window.setTimeout(() => setOfflineToast(null), 4500);
+      }
+    } finally {
+      setDownloadingPadIds((prev) => {
+        const next = { ...prev };
+        delete next[pad.id];
         return next;
       });
     }
@@ -375,7 +473,10 @@ export default function App() {
         },
         soundboard: soundboard.pads,
         appearance: appearance.settings,
-        playerPrefs: player.getPrefsSnapshot(),
+        playerPrefs: {
+          ...player.getPrefsSnapshot(),
+          soundboardMasterVolume: soundboard.masterVolume,
+        },
         mediaRecords,
       });
 
@@ -413,6 +514,9 @@ export default function App() {
         }
         if (manifest.playerPrefs) {
           player.applyPrefsSnapshot(manifest.playerPrefs);
+          if (typeof manifest.playerPrefs.soundboardMasterVolume === 'number') {
+            soundboard.setMasterVolume(manifest.playerPrefs.soundboardMasterVolume);
+          }
         }
 
         const importedTracks = Object.values(manifest.library.tracks);
@@ -703,8 +807,11 @@ export default function App() {
               onEditTrack={(t) => setEditingTrack(t)}
               introCacheSeconds={player.introCacheSeconds}
               soundPads={soundboard.pads}
+              localSizeMap={localSizeMap}
+              onNotifyLocalSaved={handleNotifyLocalSaved}
               onAddSoundPad={soundboard.addPad}
               onUpgradePadUrl={soundboard.updatePadUrl}
+              onEditSoundPad={(pad) => setEditingPad(pad)}
               onRemoveSoundPad={soundboard.removePad}
               onGoToSoundboard={() => setActiveTab('soundboard')}
               ytAuthStatus={player.ytAuthStatus}
@@ -717,21 +824,42 @@ export default function App() {
           {activeTab === 'soundboard' && (
             <SoundboardView
               pads={soundboard.pads}
+              masterVolume={soundboard.masterVolume}
+              onSetMasterVolume={soundboard.setMasterVolume}
               activePadIds={soundboard.activePadIds}
               loadingPadIds={soundboard.loadingPadIds}
               padErrors={soundboard.padErrors}
               activeCount={soundboard.activeCount}
+              localSizeMap={localSizeMap}
+              downloadingPadIds={downloadingPadIds}
+              onNotifyLocalSaved={handleNotifyLocalSaved}
+              onDownloadPadOffline={handleDownloadPadOffline}
               onTogglePad={(pad) => {
                 triggerHaptic('light', appearance.settings.haptics);
                 soundboard.togglePad(pad);
               }}
+              onStopPad={(padId, fadeMs) => {
+                triggerHaptic('light', appearance.settings.haptics);
+                soundboard.stopPad(padId, fadeMs);
+              }}
+              onFadeOutAll={(ms) => {
+                triggerHaptic('medium', appearance.settings.haptics);
+                soundboard.fadeOutAll(ms);
+              }}
               onToggleLoop={soundboard.togglePadLoop}
+              onTogglePin={soundboard.togglePinPad}
               onSetPadVolume={soundboard.setPadVolume}
               onStopAll={() => {
                 triggerHaptic('medium', appearance.settings.haptics);
                 soundboard.stopAll();
               }}
               onAddPad={soundboard.addPad}
+              onEditPad={(pad) => setEditingPad(pad)}
+              onDuplicatePad={(padId) => {
+                triggerHaptic('light', appearance.settings.haptics);
+                soundboard.duplicatePad(padId);
+              }}
+              onMovePad={soundboard.movePad}
               onUpgradePadUrl={soundboard.updatePadUrl}
               onRemovePad={soundboard.removePad}
               onResetStarterPads={soundboard.resetStarterPads}
@@ -860,13 +988,21 @@ export default function App() {
             onRetry={
               player.ytAuthStatus.authenticated
                 ? () => {
-                    const target = offlineAuthPrompt.track;
+                    const current = offlineAuthPrompt;
                     setOfflineAuthPrompt(null);
-                    handleDownloadTrackOffline(target);
+                    if (current.kind === 'track') {
+                      handleDownloadTrackOffline(current.track);
+                    } else {
+                      handleDownloadPadOffline(current.pad);
+                    }
                   }
                 : undefined
             }
-            retryLabel={`Descargar "${offlineAuthPrompt.track.title.slice(0, 24)}"`}
+            retryLabel={
+              offlineAuthPrompt.kind === 'track'
+                ? `Descargar "${offlineAuthPrompt.track.title.slice(0, 24)}"`
+                : `Descargar "${offlineAuthPrompt.pad.name.slice(0, 24)}"`
+            }
             onDismiss={() => setOfflineAuthPrompt(null)}
           />
         </div>
@@ -1064,6 +1200,25 @@ export default function App() {
           if (player.isPlaying) {
             player.togglePlay();
           }
+        }}
+      />
+
+      {/* Full Sound Pad Editor Modal */}
+      <SoundPadEditorModal
+        pad={editingPad}
+        localSizeBytes={editingPad ? localSizeMap[editingPad.url] || 0 : 0}
+        onClose={() => setEditingPad(null)}
+        onSave={(padId, patch) => {
+          soundboard.updatePad(padId, patch);
+          triggerHaptic('success', appearance.settings.haptics);
+        }}
+        onDuplicate={(padId) => {
+          soundboard.duplicatePad(padId);
+          triggerHaptic('light', appearance.settings.haptics);
+        }}
+        onTestPad={(pad) => {
+          triggerHaptic('light', appearance.settings.haptics);
+          soundboard.togglePad(pad);
         }}
       />
 

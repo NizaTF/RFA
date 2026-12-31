@@ -98,6 +98,7 @@ export interface Track {
   artworkUrl?: string;
   addedAt: number;
   icon?: FolderIconName;
+  emoji?: string;
   trimStart?: number;
   trimEnd?: number;
   loop?: boolean;
@@ -135,6 +136,18 @@ export interface SoundPad {
   volume: number;
   sourceLabel: string;
   isCustom?: boolean;
+  icon?: FolderIconName;
+  emoji?: string;
+  notes?: string;
+  duration?: number;
+  trimStart?: number;
+  trimEnd?: number;
+  playbackRate?: number;
+  fadeMs?: number;
+  multiShot?: boolean;
+  pinned?: boolean;
+  youtubeId?: string;
+  localSizeBytes?: number;
 }
 
 export type LoopMode = 'none' | 'folder' | 'track';

@@ -92,6 +92,7 @@ interface WaveformTrimmerProps {
   onChangeTrim: (nextStart: number, nextEnd: number) => void;
   onDurationDetected?: (detectedSec: number) => void;
   onPauseMainIfPlaying?: () => void;
+  audioNoun?: string;
 }
 
 export const WaveformTrimmer: React.FC<WaveformTrimmerProps> = ({
@@ -105,6 +106,7 @@ export const WaveformTrimmer: React.FC<WaveformTrimmerProps> = ({
   onChangeTrim,
   onDurationDetected,
   onPauseMainIfPlaying,
+  audioNoun = 'esta canción',
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -595,7 +597,7 @@ export const WaveformTrimmer: React.FC<WaveformTrimmerProps> = ({
 
       {!isRealWaveform && !loadingWaveform && (
         <p className="text-[11px] text-[#8C887E] leading-snug">
-          Onda aproximada (descarga esta canción en modo ligero offline para ver la onda real y
+          Onda aproximada (descarga {audioNoun} en modo ligero offline para ver la onda real y
           probar el bucle exacto aquí).
         </p>
       )}

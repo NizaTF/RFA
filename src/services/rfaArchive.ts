@@ -21,6 +21,7 @@ export interface RfaPlayerPrefsSnapshot {
   filterIntensity: number;
   equalizer: EqualizerBands;
   masterVolume: number;
+  soundboardMasterVolume?: number;
   loopMode: LoopMode;
   shuffle: boolean;
 }
@@ -210,6 +211,10 @@ function sanitizeManifest(raw: unknown): RfaArchiveManifest {
           typeof rawPrefs.filterIntensity === 'number' ? rawPrefs.filterIntensity : 1,
         equalizer: rawPrefs.equalizer || { ...DEFAULT_EQ_BANDS },
         masterVolume: typeof rawPrefs.masterVolume === 'number' ? rawPrefs.masterVolume : 0.85,
+        soundboardMasterVolume:
+          typeof rawPrefs.soundboardMasterVolume === 'number'
+            ? Math.max(0, Math.min(1, rawPrefs.soundboardMasterVolume))
+            : undefined,
         loopMode:
           rawPrefs.loopMode === 'none' ||
           rawPrefs.loopMode === 'folder' ||
