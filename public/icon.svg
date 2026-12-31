@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="rfaGold" x1="96" y1="72" x2="416" y2="440" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F6CE78"/>
+      <stop offset="45%" stop-color="#D99B38"/>
+      <stop offset="100%" stop-color="#8B5E1A"/>
+    </linearGradient>
+    <linearGradient id="rfaBars" x1="256" y1="196" x2="256" y2="334" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FCE09B"/>
+      <stop offset="100%" stop-color="#D99B38"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="#0C0B10"/>
+  <!-- Outer sculpted d20 hexagon -->
+  <polygon points="256,64 422,160 422,352 256,448 90,352 90,160" fill="#171412" stroke="url(#rfaGold)" stroke-width="14" stroke-linejoin="round"/>
+  <!-- Facet lines -->
+  <polyline points="90,160 256,142 422,160" stroke="url(#rfaGold)" stroke-width="10" stroke-linejoin="round"/>
+  <polyline points="90,352 152,324 360,324 422,352" stroke="url(#rfaGold)" stroke-width="10" stroke-linejoin="round"/>
+  <line x1="256" y1="64" x2="256" y2="142" stroke="url(#rfaGold)" stroke-width="10"/>
+  <line x1="256" y1="324" x2="256" y2="448" stroke="url(#rfaGold)" stroke-width="10"/>
+  <line x1="90" y1="160" x2="152" y2="324" stroke="url(#rfaGold)" stroke-width="10"/>
+  <line x1="422" y1="160" x2="360" y2="324" stroke="url(#rfaGold)" stroke-width="10"/>
+  <!-- Center d20 face triangle -->
+  <polygon points="256,142 360,324 152,324" fill="#0C0B10" stroke="#F2BE63" stroke-width="12" stroke-linejoin="round"/>
+  <!-- Glowing audio waveform bars -->
+  <rect x="197" y="254" width="12" height="28" rx="6" fill="url(#rfaBars)"/>
+  <rect x="218" y="236" width="12" height="64" rx="6" fill="url(#rfaBars)"/>
+  <rect x="239" y="216" width="12" height="104" rx="6" fill="#FCE09B"/>
+  <rect x="260" y="200" width="12" height="136" rx="6" fill="#FCE09B"/>
+  <rect x="281" y="226" width="12" height="84" rx="6" fill="url(#rfaBars)"/>
+  <rect x="302" y="246" width="12" height="44" rx="6" fill="url(#rfaBars)"/>
+</svg>
