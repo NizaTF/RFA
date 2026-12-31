@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>RFA — Roll For Ambience</title>
+    <script>
+      (function () {
+        var loc = window.location;
+        if (loc.hostname.endsWith('.github.io')) {
+          var parts = loc.pathname.split('/').filter(Boolean);
+          if (parts.length > 0) {
+            loc.replace(loc.origin + '/' + parts[0] + '/');
+            return;
+          }
+        }
+        loc.replace(loc.origin + '/');
+      })();
+    </script>
+  </head>
+  <body style="background:#0A0D12;color:#EDF1F5;font-family:sans-serif;padding:24px;">
+    <p>Redirigiendo a RFA — Roll For Ambience…</p>
+  </body>
+</html>

@@ -17,26 +17,14 @@ export default defineConfig(() => {
         filename: 'sw.ts',
         registerType: 'prompt',
         injectRegister: false,
-        includeAssets: [
-          'favicon.ico',
-          'favicon-32x32.png',
-          'favicon-48x48.png',
-          'favicon-96x96.png',
-          'icon.svg',
-          'apple-touch-icon.png',
-          'pwa-192x192.png',
-          'pwa-512x512.png',
-          'pwa-maskable-512x512.png',
-          'og-cover.jpg',
-          'robots.txt',
-          'sitemap.xml',
-        ],
+        includeAssets: ['og-cover.jpg', 'robots.txt', 'sitemap.xml'],
         manifest: {
           id: './',
           name: 'RFA — Roll For Ambience',
           short_name: 'RFA',
           description:
             'RFA (Roll For Ambience): reproductor gratuito de música para D&D con fundido cruzado, carpetas, YouTube, buscador y soundboard táctil para Android.',
+          lang: 'es',
           theme_color: '#0D0E11',
           background_color: '#0D0E11',
           display: 'standalone',
@@ -66,6 +54,7 @@ export default defineConfig(() => {
         },
         injectManifest: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          globIgnores: ['**/404.html', '**/.nojekyll'],
         },
         devOptions: {
           enabled: true,
@@ -82,8 +71,9 @@ export default defineConfig(() => {
           if (error) {
             return;
           }
-          const distDir = path.resolve(__dirname, 'dist');
-          const srcAssets = path.resolve(__dirname, 'src/assets');
+          const rootDir = import.meta.dirname || process.cwd();
+          const distDir = path.resolve(rootDir, 'dist');
+          const srcAssets = path.resolve(rootDir, 'src/assets');
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
@@ -93,7 +83,7 @@ export default defineConfig(() => {
     ],
     resolve: {
       alias: {
-        '@': path.resolve(__dirname, '.'),
+        '@': path.resolve(import.meta.dirname || process.cwd(), '.'),
       },
     },
     server: {
