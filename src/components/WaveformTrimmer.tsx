@@ -18,8 +18,17 @@ import {
 import { Track } from '../types/audio';
 
 const BAR_COUNT = 148;
-const MAX_CACHE_ENTRIES = 40;
-const waveformCache = new Map<string, { peaks: number[]; duration: number }>();
+const MAX_CACHE_ENTRIES = 24;
+// Full PCM decode is only safe for shorter clips; 1h+ files expand to >1 GB float32 PCM in RAM.
+const MAX_DECODE_DURATION_SEC = 480; // 8 min
+const MAX_DECODE_BLOB_BYTES = 10 * 1024 * 1024; // 10 MB
+
+type WaveformMode = 'real' | 'long' | 'approx';
+
+const waveformCache = new Map<
+  string,
+  { peaks: number[]; duration: number; mode: WaveformMode }
+>();
 
 function buildFallbackPeaks(seed: string, count: number): number[] {
   let h = 2166136261;
@@ -40,6 +49,81 @@ function buildFallbackPeaks(seed: string, count: number): number[] {
     out.push(Math.max(0.1, Math.min(0.95, wave * introDip * outroDip)));
   }
   return out;
+}
+
+function probeDurationFromPlayableUrl(playableUrl: string): Promise<number> {
+  if (typeof Audio === 'undefined' || !playableUrl) return Promise.resolve(0);
+  return new Promise((resolve) => {
+    const audio = new Audio();
+    audio.preload = 'metadata';
+    let done = false;
+    const finish = (dur: number) => {
+      if (done) return;
+      done = true;
+      window.clearTimeout(timer);
+      audio.onloadedmetadata = null;
+      audio.onerror = null;
+      audio.removeAttribute('src');
+      resolve(Number.isFinite(dur) && dur > 0 ? dur : 0);
+    };
+    const timer = window.setTimeout(() => finish(0), 2500);
+    audio.onloadedmetadata = () => finish(audio.duration);
+    audio.onerror = () => finish(0);
+    audio.src = playableUrl;
+  });
+}
+
+async function buildByteEnvelopePeaks(
+  blob: Blob,
+  bars: number,
+  seed: string
+): Promise<number[]> {
+  try {
+    // Very large raw files (>40 MB): skip IDB slice IPC completely for instant render
+    if (blob.size > 40 * 1024 * 1024) {
+      return buildFallbackPeaks(seed, bars);
+    }
+
+    const headerSkip = Math.min(8192, Math.floor(blob.size * 0.02));
+    const usableBytes = blob.size - headerSkip;
+    if (usableBytes < 32 * 64) {
+      return buildFallbackPeaks(seed, bars);
+    }
+
+    // Sample only 32 tiny 256-byte chunks (~8 KB total) in parallel, then interpolate to `bars`
+    const sampleCount = 32;
+    const sliceBytes = 256;
+    const step = usableBytes / sampleCount;
+
+    const samples = await Promise.all(
+      Array.from({ length: sampleCount }, async (_, i) => {
+        const start = Math.floor(headerSkip + i * step);
+        const end = Math.min(blob.size, start + sliceBytes);
+        const buf = new Uint8Array(await blob.slice(start, end).arrayBuffer());
+        if (buf.length < 2) return 0.2;
+        let diffSum = 0;
+        for (let j = 1; j < buf.length; j += 1) {
+          diffSum += Math.abs(buf[j] - buf[j - 1]);
+        }
+        return diffSum / (buf.length - 1);
+      })
+    );
+
+    const maxVal = Math.max(0.001, ...samples);
+    const out: number[] = [];
+    for (let b = 0; b < bars; b += 1) {
+      const pos = (b / Math.max(1, bars - 1)) * (sampleCount - 1);
+      const lo = Math.floor(pos);
+      const hi = Math.min(sampleCount - 1, lo + 1);
+      const frac = pos - lo;
+      const interp = (samples[lo] * (1 - frac) + samples[hi] * frac) / maxVal;
+      const micro = (((b * 2654435761) >>> 0) % 100) / 1000;
+      out.push(Math.max(0.14, Math.min(0.95, 0.16 + interp * 0.72 + micro)));
+    }
+    return out;
+  } catch {
+    return buildFallbackPeaks(seed, bars);
+  }
 }
 
 function downsampleBuffer(buffer: AudioBuffer, bars: number): number[] {
@@ -113,9 +197,14 @@ export const WaveformTrimmer: React.FC<WaveformTrimmerProps> = ({
   const dragModeRef = useRef<'start' | 'end' | 'scrub' | null>(null);
 
   const [peaks, setPeaks] = useState<number[]>(() => buildFallbackPeaks(track.id, BAR_COUNT));
-  const [isRealWaveform, setIsRealWaveform] = useState(false);
+  const [waveformMode, setWaveformMode] = useState<WaveformMode>('approx');
   const [loadingWaveform, setLoadingWaveform] = useState(false);
   const [decodedDuration, setDecodedDuration] = useState(0);
+
+  const onDurationDetectedRef = useRef(onDurationDetected);
+  onDurationDetectedRef.current = onDurationDetected;
+  const trackDurationRef = useRef(track.duration || 0);
+  trackDurationRef.current = track.duration || 0;
 
   // Built-in audition preview player inside editor
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -151,7 +240,7 @@ export const WaveformTrimmer: React.FC<WaveformTrimmerProps> = ({
     };
   }, []);
 
-  // Decode real waveform for local & CORS-accessible direct audio tracks
+  // Decode real waveform only for safe short/medium local tracks; use lightweight envelope for 1h+ tracks
   useEffect(() => {
     stopAudition();
     setPreviewError(null);
@@ -162,9 +251,11 @@ export const WaveformTrimmer: React.FC<WaveformTrimmerProps> = ({
     if (cached) {
       setPeaks(cached.peaks);
       setDecodedDuration(cached.duration);
-      setIsRealWaveform(true);
+      setWaveformMode(cached.mode);
       setLoadingWaveform(false);
-      onDurationDetected?.(cached.duration);
+      if (cached.duration > 0) {
+        onDurationDetectedRef.current?.(cached.duration);
+      }
       return;
     }
 
@@ -172,7 +263,7 @@ export const WaveformTrimmer: React.FC<WaveformTrimmerProps> = ({
 
     if (!isLocal) {
       setPeaks(buildFallbackPeaks(track.id, BAR_COUNT));
-      setIsRealWaveform(false);
+      setWaveformMode('approx');
       setLoadingWaveform(false);
       return;
     }
@@ -180,30 +271,59 @@ export const WaveformTrimmer: React.FC<WaveformTrimmerProps> = ({
     let cancelled = false;
     setLoadingWaveform(true);
 
-    const decode = async () => {
-      let arrayBuf: ArrayBuffer | null = null;
+    const analyze = async () => {
       try {
-        if (isLocal) {
-          const blob = await getLocalMediaBlob(track.url);
-          if (!blob || blob.size > 28 * 1024 * 1024) return;
-          arrayBuf = await blob.arrayBuffer();
-        } else {
-          const controller = new AbortController();
-          const timer = window.setTimeout(() => controller.abort(), 7000);
-          try {
-            const res = await fetch(track.url, { signal: controller.signal });
-            if (!res.ok) return;
-            const len = Number(res.headers.get('content-length') || 0);
-            if (len > 16 * 1024 * 1024) return;
-            const blob = await res.blob();
-            if (blob.size > 16 * 1024 * 1024) return;
-            arrayBuf = await blob.arrayBuffer();
-          } finally {
-            window.clearTimeout(timer);
+        const blob = isLocalMediaUrl(track.url)
+          ? await getLocalMediaBlob(track.url)
+          : null;
+        if (cancelled || !blob) {
+          if (!cancelled) {
+            setPeaks(buildFallbackPeaks(track.id, BAR_COUNT));
+            setWaveformMode('approx');
           }
+          return;
         }
 
-        if (cancelled || !arrayBuf) return;
+        // Probe metadata duration cleanly first (zero PCM RAM) so long tracks never trigger OOM decodeAudioData
+        let knownDur = trackDurationRef.current;
+        if (knownDur <= 0) {
+          const playableUrl =
+            getLocalMediaUrlSync(track.url) || (await resolveLocalMediaUrl(track.url));
+          knownDur = await probeDurationFromPlayableUrl(playableUrl);
+          if (cancelled) return;
+        }
+
+        if (knownDur > 0) {
+          setDecodedDuration(knownDur);
+          onDurationDetectedRef.current?.(knownDur);
+        }
+
+        // Guard: Never call decodeAudioData on >8 min tracks or unknown-duration >10 MB blobs
+        const tooLongOrTooBig =
+          knownDur <= 0 ||
+          knownDur > MAX_DECODE_DURATION_SEC ||
+          blob.size > MAX_DECODE_BLOB_BYTES;
+
+        if (tooLongOrTooBig) {
+          const envPeaks = await buildByteEnvelopePeaks(blob, BAR_COUNT, track.id);
+          if (cancelled) return;
+          if (waveformCache.size >= MAX_CACHE_ENTRIES) {
+            const oldest = waveformCache.keys().next().value;
+            if (oldest) waveformCache.delete(oldest);
+          }
+          waveformCache.set(cacheKey, {
+            peaks: envPeaks,
+            duration: knownDur,
+            mode: 'long',
+          });
+          setPeaks(envPeaks);
+          setWaveformMode('long');
+          return;
+        }
+
+        const arrayBuf = await blob.arrayBuffer();
+        if (cancelled) return;
+
         const AudioCtx =
           window.AudioContext ||
           (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
@@ -211,37 +331,46 @@ export const WaveformTrimmer: React.FC<WaveformTrimmerProps> = ({
 
         const ctx = new AudioCtx();
         try {
-          const decoded = await ctx.decodeAudioData(arrayBuf.slice(0));
+          const decoded = await Promise.race([
+            ctx.decodeAudioData(arrayBuf),
+            new Promise<never>((_, reject) =>
+              window.setTimeout(() => reject(new Error('decode timeout')), 4500)
+            ),
+          ]);
           if (cancelled) return;
           const nextPeaks = downsampleBuffer(decoded, BAR_COUNT);
-          const nextDur = decoded.duration;
+          const nextDur = decoded.duration || knownDur;
           if (waveformCache.size >= MAX_CACHE_ENTRIES) {
             const oldest = waveformCache.keys().next().value;
             if (oldest) waveformCache.delete(oldest);
           }
-          waveformCache.set(cacheKey, { peaks: nextPeaks, duration: nextDur });
+          waveformCache.set(cacheKey, {
+            peaks: nextPeaks,
+            duration: nextDur,
+            mode: 'real',
+          });
           setPeaks(nextPeaks);
           setDecodedDuration(nextDur);
-          setIsRealWaveform(true);
-          onDurationDetected?.(nextDur);
+          setWaveformMode('real');
+          onDurationDetectedRef.current?.(nextDur);
         } finally {
           ctx.close().catch(() => {});
         }
       } catch {
         if (!cancelled) {
           setPeaks(buildFallbackPeaks(track.id, BAR_COUNT));
-          setIsRealWaveform(false);
+          setWaveformMode('approx');
         }
       } finally {
         if (!cancelled) setLoadingWaveform(false);
       }
     };
 
-    decode();
+    analyze();
     return () => {
       cancelled = true;
     };
-  }, [track.id, track.url, track.source, onDurationDetected, stopAudition]);
+  }, [track.id, track.url, track.source, stopAudition]);
 
   const canAuditionLocally =
     isLocalMediaUrl(track.url) || track.source === 'local';
@@ -335,6 +464,8 @@ export const WaveformTrimmer: React.FC<WaveformTrimmerProps> = ({
     }
   };
 
+  const accentColorsRef = useRef<{ accent: string; accentLight: string } | null>(null);
+
   // Draw crisp responsive waveform canvas
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -344,22 +475,28 @@ export const WaveformTrimmer: React.FC<WaveformTrimmerProps> = ({
     const width = Math.max(200, container.clientWidth);
     const height = 104;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    canvas.width = Math.round(width * dpr);
-    canvas.height = Math.round(height * dpr);
-    canvas.style.width = `${width}px`;
-    canvas.style.height = `${height}px`;
+    const targetW = Math.round(width * dpr);
+    const targetH = Math.round(height * dpr);
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+      canvas.style.width = `${width}px`;
+      canvas.style.height = `${height}px`;
+    }
 
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, width, height);
 
-    const accent =
-      getComputedStyle(document.documentElement).getPropertyValue('--rfa-accent').trim() ||
-      '#D49B4B';
-    const accentLight =
-      getComputedStyle(document.documentElement).getPropertyValue('--rfa-accent-light').trim() ||
-      '#EAB86C';
+    if (!accentColorsRef.current) {
+      const styles = getComputedStyle(document.documentElement);
+      accentColorsRef.current = {
+        accent: styles.getPropertyValue('--rfa-accent').trim() || '#2DD4BF',
+        accentLight: styles.getPropertyValue('--rfa-accent-light').trim() || '#5EEAD4',
+      };
+    }
+    const { accent, accentLight } = accentColorsRef.current;
 
     const padX = 12;
     const trackW = Math.max(10, width - padX * 2);
@@ -389,7 +526,7 @@ export const WaveformTrimmer: React.FC<WaveformTrimmerProps> = ({
       const inside = x + barW >= startX && x <= endX;
       const amp = Math.max(0.08, peaks[i] || 0.1) * maxBarH;
       ctx.fillStyle = inside
-        ? isRealWaveform
+        ? waveformMode === 'real'
           ? accent
           : `${accent}AA`
         : 'rgba(255,255,255,0.16)';
@@ -468,7 +605,7 @@ export const WaveformTrimmer: React.FC<WaveformTrimmerProps> = ({
     }
   }, [
     peaks,
-    isRealWaveform,
+    waveformMode,
     trimStart,
     trimEnd,
     effectiveDuration,
@@ -595,10 +732,11 @@ export const WaveformTrimmer: React.FC<WaveformTrimmerProps> = ({
         )}
       </div>
 
-      {!isRealWaveform && !loadingWaveform && (
+      {waveformMode !== 'real' && !loadingWaveform && (
         <p className="text-[11px] text-[#8C887E] leading-snug">
-          Onda aproximada (descarga {audioNoun} en modo ligero offline para ver la onda real y
-          probar el bucle exacto aquí).
+          {waveformMode === 'long'
+            ? 'Pista larga (+8 min): onda rápida sin cargar gigas de memoria; el recorte y la prueba de bucle siguen siendo exactos.'
+            : `Onda aproximada (descarga ${audioNoun} en modo ligero offline para ver la onda real y probar el bucle exacto aquí).`}
         </p>
       )}
 

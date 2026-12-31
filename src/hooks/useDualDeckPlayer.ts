@@ -586,7 +586,7 @@ export function useDualDeckPlayer() {
     if (tracks.length === 0) return;
     warmTracksIntroCache(tracks, sec);
 
-    const maxLocalWarm = batterySaverRef.current ? 3 : 8;
+    const maxLocalWarm = batterySaverRef.current ? 2 : 5;
     const localTracks = tracks
       .filter((t) => t.source === 'local' || isLocalMediaUrl(t.url))
       .slice(0, maxLocalWarm);
@@ -607,7 +607,8 @@ export function useDualDeckPlayer() {
         pool.delete(t.id);
       }
       const el = new Audio();
-      el.preload = 'auto';
+      const isLongTrack = typeof t.duration === 'number' && t.duration > 600;
+      el.preload = isLongTrack ? 'metadata' : 'auto';
       el.src = blobUrl;
       if (trimStart > 0.1) {
         const onMeta = () => {
